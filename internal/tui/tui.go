@@ -2075,7 +2075,9 @@ func loadDefaultAgent() {
 func (m Model) paneEnv(g geom) string {
 	w, h := g.rightW, g.envH
 	p := m.proj()
-	title := "ENV · " + filepath.Base(p.EnvDir)
+	// The title names the compose file the environment is read from, so
+	// there is never a doubt about which file a service comes from.
+	title := "ENV · " + filepath.Base(p.EnvDir) + " · " + filepath.Base(p.EnvFile)
 	up := 0
 	for _, s := range m.envSvcs {
 		if s.State == "running" {
@@ -2087,6 +2089,12 @@ func (m Model) paneEnv(g geom) string {
 	}
 	title += m.filterMark(paneEnv)
 	inner := w - 4
+	multi := false
+	for _, s := range m.envSvcs {
+		if s.File != "" && s.File != m.envSvcs[0].File {
+			multi = true
+		}
+	}
 	var lines []string
 	switch {
 	case m.envLoading && !m.envFetched:
@@ -2118,7 +2126,13 @@ func (m Model) paneEnv(g geom) string {
 			} else if s.Image != "" {
 				mark = dim(" " + clip(baseName(s.Image), 18))
 			}
-			line := padR(clip(s.Name, nameW), nameW) + state + mark
+			// With services split over several compose files, each row says
+			// which file declares it; with one file the header already does.
+			origin := ""
+			if multi && s.File != "" {
+				origin = dim(" " + clip(s.File, 22))
+			}
+			line := padR(clip(s.Name, nameW), nameW) + state + origin + mark
 			lines = append(lines, m.fillRow(paneEnv, "> "+line, pos == m.cursors[paneEnv], inner))
 		}
 	}

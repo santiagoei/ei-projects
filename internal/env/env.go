@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // FileNames are the compose candidates, in the order a human would
@@ -30,6 +32,73 @@ type Service struct {
 	Image  string `json:"image,omitempty"`
 	Ports  string `json:"ports,omitempty"` // "8080→80", "" while nothing is published
 	Exit   int    `json:"exit"`            // meaningful only for a stopped container
+	File   string `json:"file,omitempty"`  // compose file that declares the service
+}
+
+// ComposeFiles lists the files an environment is read from, in the order
+// compose merges them: COMPOSE_FILE of its .env when set (the same variable
+// `docker compose` reads), otherwise only the file it was detected from.
+func ComposeFiles(file string) []string {
+	dir := filepath.Dir(file)
+	raw, ok := dotenvValue(filepath.Join(dir, ".env"), "COMPOSE_FILE")
+	if !ok || raw == "" {
+		return []string{file}
+	}
+	var out []string
+	for _, f := range filepath.SplitList(raw) {
+		if f == "" {
+			continue
+		}
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(dir, f)
+		}
+		out = append(out, f)
+	}
+	if len(out) == 0 {
+		return []string{file}
+	}
+	return out
+}
+
+// ServiceFiles maps each service declared in the environment's files to the
+// file that declares it. A later file overrides an earlier one, as compose
+// merges them. A file that cannot be read or parsed contributes nothing.
+func ServiceFiles(file string) map[string]string {
+	out := map[string]string{}
+	for _, f := range ComposeFiles(file) {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			Services map[string]any `yaml:"services"`
+		}
+		if yaml.Unmarshal(data, &doc) != nil {
+			continue
+		}
+		for name := range doc.Services {
+			out[name] = filepath.Base(f)
+		}
+	}
+	return out
+}
+
+// dotenvValue reads KEY from a dotenv file, without expanding anything.
+// Quotes around the value are dropped; comments and other keys are skipped.
+func dotenvValue(path, key string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.HasPrefix(line, "#") || strings.TrimSpace(k) != key {
+			continue
+		}
+		return strings.Trim(strings.TrimSpace(v), `"'`), true
+	}
+	return "", false
 }
 
 // Detect returns the first directory holding a compose file and the file
@@ -71,7 +140,12 @@ func Status(ctx context.Context, composeFile string) ([]Service, error) {
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
-	return ParsePs(stdout.Bytes()), nil
+	svcs := ParsePs(stdout.Bytes())
+	files := ServiceFiles(composeFile)
+	for i := range svcs {
+		svcs[i].File = files[svcs[i].Name]
+	}
+	return svcs, nil
 }
 
 // StatusTimeout bounds a call that can hang on a dead daemon socket.

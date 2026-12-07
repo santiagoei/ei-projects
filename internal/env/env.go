@@ -199,22 +199,40 @@ func ports(v any) string {
 		return ""
 	}
 	var out []string
+	seen := map[string]bool{}
 	for _, e := range list {
 		m, ok := e.(map[string]any)
 		if !ok {
 			continue
 		}
-		pub := stringify(m["Published"])
+		// Compose 5.x names them PublishedPort/TargetPort; older versions
+		// Published/Target. Both IPv4 and IPv6 bindings are listed, so the
+		// same pair can come twice and is shown once.
+		pub := firstNumber(m, "PublishedPort", "Published")
 		if pub == "" || pub == "0" {
 			continue
 		}
-		if target := stringify(m["Target"]); target != "" {
-			out = append(out, pub+"→"+target)
-		} else {
-			out = append(out, pub)
+		p := pub
+		if target := firstNumber(m, "TargetPort", "Target"); target != "" {
+			p = pub + "→" + target
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
 		}
 	}
 	return strings.Join(out, ", ")
+}
+
+// firstNumber returns the first of keys that holds a port, as text, whether
+// compose wrote it as a number or a string.
+func firstNumber(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := stringify(m[k]); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // stringify and number read the fields compose has typed both ways.
